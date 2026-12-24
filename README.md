@@ -69,6 +69,13 @@ Open **Advanced Settings** to change how many files download at once, the delay 
 
 Run the tests with `node test.js`.
 
+## How this repo works
+
+- [`AGENTS.md`](AGENTS.md): the rules for the AI agents that work on this repo.
+- [`docs/`](docs): what the script is for (`PRODUCT.md`), the plan (`ROADMAP.md`), past choices and why (`DECISIONS.md`), and where things stand (`chats/NEXT.md`).
+- [`TODO.md`](TODO.md): small open tasks.
+- `scripts/checks.sh`: runs every check. GitHub runs the same script on each push that changes code.
+
 ## License
 
 [MIT](LICENSE)

@@ -20,7 +20,7 @@ A [Tampermonkey](https://www.tampermonkey.net/) userscript for bulk-organizing y
 - **Export**: metadata as CSV or JSON, or temporary download links in a format the aria2 downloader can read.
 - **Download**: downloads the original files in bulk and remembers which ones you already have.
 - **Duplicate finder**: finds copies with the same filename, size and capture time, and keeps the oldest upload out of the results.
-- **Dry run**: tick it to see what any action *would* do without changing anything.
+- **Dry run**: tick it to see what any action *would* do without changing anything. The HiLight Editor still previews clips, but doesn't add, remove or test tags.
 
 ## Install
 

@@ -1,6 +1,6 @@
 // Run with: node test.js
 const assert = require('assert');
-const { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core } = require('./gopro-toolkit.user.js');
+const { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core, core, hlSelect, hlAdd, hlRemove, hlTest, hlRefreshControls } = require('./gopro-toolkit.user.js');
 
 const clip = (id, extra) => normalizeItem({ id, filename: 'GX010001.MP4', file_size: '1000', captured_at: '2024-06-01T10:00:00Z', type: 'Video', moments_count: '0', ...extra });
 
@@ -155,4 +155,64 @@ async function albumTests() {
   assert.doesNotMatch(r.log, /1 added/);
 }
 
-albumTests().then(() => console.log('all tests passed'));
+// HiLight Editor, with a fake page and fake GoPro replies.
+process.exitCode = 1; // until the async tests below finish
+(async () => {
+  await albumTests();
+
+  const item = clip('hl');
+  const els = { dryRun: { checked: true }, hlVideo: { currentTime: 1 }, hlCount: {}, hlStatus: {}, hlAdd: {}, hlTest: {} };
+  let saved = '{}', requests = 0, confirms = 0, tags = [];
+  const save = (hilightApi) => { saved = JSON.stringify({ hilightApi }); };
+  global.document = { getElementById: (id) => els[id] ?? null, querySelector: () => null, querySelectorAll: () => [] };
+  global.window = { confirm: () => { confirms++; return true; } };
+  // defineProperty: newer Node versions have a localStorage of their own
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => saved, setItem: (_, v) => { saved = v; } } });
+  core.library = [item];
+  core.api = {
+    getMoments: async () => { requests++; return [...tags]; },
+    getPreviewUrl: async () => 'https://example.com/clip.mp4',
+    addMoment: async (_, time) => { requests++; tags.push({ id: `m${time}`, time }); return ''; },
+    deleteMoment: async (_, id) => { requests++; tags = tags.filter((m) => m.id !== id); },
+  };
+
+  // Dry run: the clip previews, but every edit stops before a confirm box or request.
+  save({ add: true, remove: true, clip: 'x', detail: 'saved earlier' });
+  await hlSelect('hl');
+  assert.strictEqual(els.hlVideo.src, 'https://example.com/clip.mp4');
+  for (const [name, edit] of Object.entries({ add: hlAdd, remove: () => hlRemove({ id: 'm1000', time: 1000 }), test: hlTest })) {
+    requests = confirms = 0;
+    els.hlStatus.textContent = '';
+    const before = saved;
+    await edit();
+    assert.deepStrictEqual([requests, confirms, saved], [0, 0, before], name);
+    assert.match(els.hlStatus.textContent, /Dry run is on/, name);
+  }
+
+  // Without Dry run the same three calls do their work.
+  els.dryRun.checked = false;
+  save(null);
+  await hlTest();
+  const result = JSON.parse(saved).hilightApi;
+  assert.deepStrictEqual([result.add, result.remove, tags.length], [true, true, 0]);
+  await hlAdd();
+  assert.strictEqual(tags.length, 1);
+  await hlRemove(tags[0]);
+  assert.strictEqual(tags.length, 0);
+
+  // Adding needs the whole test, also for results saved by older versions.
+  for (const old of [null, { add: true }, { add: true, remove: false }]) {
+    save(old);
+    hlRefreshControls();
+    assert.strictEqual(els.hlAdd.disabled, true);
+    requests = 0;
+    await assert.rejects(core.addHilight(item, 2), /Test editing/);
+    assert.strictEqual(requests, 0);
+  }
+  save({ add: true, remove: true });
+  hlRefreshControls();
+  assert.strictEqual(els.hlAdd.disabled, false);
+
+  process.exitCode = 0;
+  console.log('all tests passed');
+})();

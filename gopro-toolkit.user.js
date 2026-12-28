@@ -1364,7 +1364,7 @@
       }
       async addHilight(item, sec) {
           const api = getStored('hilightApi');
-          if (!api?.add) throw new Error('Run "Test editing on this clip" first');
+          if (!(api?.add && api?.remove)) throw new Error('"Test editing on this clip" has to pass completely first');
           const before = await this.api.getMoments(item.id);
           const t = fromSeconds(sec);
           if (before.some((m) => m.time === t)) return before;
@@ -1603,7 +1603,7 @@
   function hlRefreshControls() {
       const { add, test, tags } = hlEls();
       const api = getStored('hilightApi');
-      if (add) add.disabled = hl.busy || core.running || !hl.item || !api?.add;
+      if (add) add.disabled = hl.busy || core.running || !hl.item || !(api?.add && api?.remove);
       if (test) test.disabled = hl.busy || core.running || !hl.item;
       for (const b of tags?.querySelectorAll('button.hl-del') ?? []) b.disabled = hl.busy || core.running || !api?.remove;
   }
@@ -1687,7 +1687,14 @@
       try { await fn(); }
       finally { hl.busy = false; hlRefreshControls(); updateUI(); }
   }
+  /** Dry run covers the editor too: true means stop before any confirm box or request. */
+  function hlDryRun() {
+      if (!document.getElementById('dryRun')?.checked) return false;
+      hlStatus('Dry run is on, so nothing was changed. To add, remove or test tags, close the editor and untick Dry run.', 'bad');
+      return true;
+  }
   async function hlAdd() {
+      if (hlDryRun()) return;
       const { video } = hlEls();
       const sec = Number(video.currentTime) || 0;
       await hlRun(async () => {
@@ -1701,6 +1708,7 @@
       });
   }
   async function hlRemove(m) {
+      if (hlDryRun()) return;
       if (!window.confirm(`Remove the HiLight at ${formatClock(toSeconds(m.time))} from ${hl.item?.filename}?`)) return;
       await hlRun(async () => {
           try {
@@ -1713,6 +1721,7 @@
       });
   }
   async function hlTest() {
+      if (hlDryRun()) return;
       const { video } = hlEls();
       if (!hl.item) return;
       const sec = Number(video.currentTime) || 0;
@@ -1866,8 +1875,8 @@
   }
 
   try {
-      // Under Node (node test.js) hand the pure functions to the test instead of building the UI
-      if (typeof window === 'undefined') { module.exports = { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core }; return; }
+      // Under Node (node test.js) hand these to the test instead of building the UI; the hl* functions need a fake page
+      if (typeof window === 'undefined') { module.exports = { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core, core, hlSelect, hlAdd, hlRemove, hlTest, hlRefreshControls }; return; }
       init();
   }
   catch (error) {

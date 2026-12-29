@@ -200,6 +200,33 @@ process.exitCode = 1; // until the async tests below finish
   await hlRemove(tags[0]);
   assert.strictEqual(tags.length, 0);
 
+  // GoPro's list still shows the removed tag once, or the removal's reply was lost: the tag is gone, so both count as removed.
+  const { getMoments, deleteMoment } = core.api;
+  const late = () => {
+    let removed = null;
+    core.api.deleteMoment = async (id, tagId) => { removed = tags.find((m) => m.id === tagId); return deleteMoment(id, tagId); };
+    core.api.getMoments = async () => { const now = await getMoments(); if (removed) { now.push(removed); removed = null; } return now; };
+  };
+  const lost = () => { core.api.deleteMoment = async (...args) => { await deleteMoment(...args); throw new Error('HTTP 404'); }; };
+  for (const [when, setUp] of Object.entries({ late, lost })) {
+    setUp();
+    save(null);
+    await hlTest();
+    assert.strictEqual(JSON.parse(saved).hilightApi.remove, true, `${when}: test`);
+    await hlAdd();
+    await hlRemove(tags[0]);
+    assert.match(els.hlStatus.textContent, /^Removed/, `${when}: remove`);
+    Object.assign(core.api, { getMoments, deleteMoment });
+  }
+  // A removal that really failed is still reported.
+  core.api.deleteMoment = async () => { throw new Error('HTTP 500'); };
+  save(null);
+  await hlTest();
+  assert.strictEqual(JSON.parse(saved).hilightApi.remove, false);
+  assert.match(els.hlStatus.textContent, /HTTP 500/);
+  core.api.deleteMoment = deleteMoment;
+  tags = [];
+
   // Adding needs the whole test, also for results saved by older versions.
   for (const old of [null, { add: true }, { add: true, remove: false }]) {
     save(old);

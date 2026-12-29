@@ -1349,9 +1349,9 @@
               log(`Add works: tag appeared at ${formatClock(toSeconds(tag.time))}`, 'success');
 
               if (!tag.id) return done('Add works, but GoPro gives tags no id, so removing cannot be tested. The test tag is still on the clip; remove it in the Quik app.', 'warn');
-              try { await this.api.deleteMoment(item.id, tag.id); }
+              let final;
+              try { final = await this.deleteTag(item.id, tag.id); }
               catch (error) { return done(`Add works, but removing does not (${errorMessage(error)}). The test tag is still on ${result.clip} at ${formatClock(toSeconds(tag.time))}; remove it in the Quik app.`); }
-              const final = await this.api.getMoments(item.id);
               if (final.some((m) => m.id === tag.id)) return done(`Add works, but the test tag did not go away after removing. It is still on ${result.clip}; remove it in the Quik app.`);
               if (final.length !== before.length) return done(`STOPPED: the clip now has ${final.length} tag(s) instead of ${before.length}. Check it in the Quik app.`, 'error');
               result.remove = true;
@@ -1361,6 +1361,17 @@
               return done(`Test interrupted: ${errorMessage(error)}`, 'error');
           }
           finally { this.running = false; this.notify(); }
+      }
+      /** Removes a tag and returns the clip's tags afterwards. The tags decide, not the reply: a removal whose reply was lost is retried and then answers 404. */
+      async deleteTag(mediaId, momentId) {
+          let failure = null;
+          try { await this.api.deleteMoment(mediaId, momentId); }
+          catch (error) { failure = error; }
+          let tags = await this.api.getMoments(mediaId);
+          const there = () => tags.some((m) => m.id === momentId);
+          if (there() && !failure) { await sleep(2000); tags = await this.api.getMoments(mediaId); }
+          if (there() && failure) throw failure;
+          return tags;
       }
       async addHilight(item, sec) {
           const api = getStored('hilightApi');
@@ -1378,8 +1389,7 @@
           const api = getStored('hilightApi');
           if (!api?.remove) throw new Error('Removing has not been verified on your account yet');
           const before = await this.api.getMoments(item.id);
-          await this.api.deleteMoment(item.id, momentId);
-          const after = await this.api.getMoments(item.id);
+          const after = await this.deleteTag(item.id, momentId);
           if (after.some((m) => m.id === momentId) || after.length !== before.length - 1) throw new Error(`GoPro now reports ${after.length} tag(s)`);
           item.moments = after.length;
           return after;

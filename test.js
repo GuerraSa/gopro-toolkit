@@ -37,10 +37,11 @@ global.document = { cookie: '', querySelector: () => null };
 
 // lists: item_ids for each album list reply. saves: for each PUT, 500, a raw reply body (string),
 // null (HTTP 200 whose body can't be read) or (sent) => item_ids in the reply. The last entry of each repeats.
-async function addToAlbum({ lists, saves = [(sent) => sent], count = 1, inAlbum = [], newId = (mediaId) => `item-${mediaId}` }) {
-  const calls = { lists: 0, checks: 0, created: [], puts: [] };
+async function addToAlbum({ lists, saves = [(sent) => sent], count = 1, inAlbum = [], found = (ids) => ids, version = ['v1'], newId = (mediaId) => `item-${mediaId}` }) {
+  const calls = { lists: 0, albums: 0, checks: 0, created: [], puts: [] };
   const next = (list, n) => list[Math.min(n, list.length - 1)];
-  const album = (item_ids) => ({ type: 'collection', id: 'album-1', title: 'Test album', item_ids });
+  // version: updated_at for each album GoPro sends, in the list or as a save's reply. The last entry repeats.
+  const album = (item_ids) => ({ type: 'collection', id: 'album-1', title: 'Test album', item_ids, updated_at: next(version, calls.albums++) });
   const reply = (data, status = 200) => ({ status, ok: status < 300, text: async () => JSON.stringify(data) });
   global.fetch = async (url, { method, body }) => {
     const path = url.replace('https://api.gopro.com', '').split('?')[0];
@@ -48,7 +49,7 @@ async function addToAlbum({ lists, saves = [(sent) => sent], count = 1, inAlbum 
     if (method === 'GET' && path === '/media/items') return reply({ items: [album(next(lists, calls.lists++))] });
     if (method === 'POST' && path === '/media/items/album-1/media/check') {
       calls.checks++;
-      return reply({ found: sent.medium_ids.filter((id) => inAlbum.includes(id)) });
+      return reply({ found: found(sent.medium_ids.filter((id) => inAlbum.includes(id))) });
     }
     if (method === 'POST' && path === '/media/items') {
       calls.created.push(sent.medium_id);
@@ -87,6 +88,18 @@ async function albumTests() {
   r = await addToAlbum({ lists: [old, undefined], saves: [500] });
   assert.match(r.log, /no valid clip list/);
   assert.strictEqual(r.puts.length, 1);
+
+  // Without updated_at GoPro can't see that the album changed meanwhile: a save would overwrite that change.
+  r = await addToAlbum({ lists: [old], version: [undefined] });
+  assert.match(r.log, /no valid clip list or change time/);
+  assert.deepStrictEqual([r.created.length, r.puts.length], [0, 0]);
+  r = await addToAlbum({ lists: [old, [...old, 'other', ...added(25)]], version: ['v1', undefined, 'v2'], count: 26 });
+  assert.deepStrictEqual(r.puts, [[...old, ...added(25)], [...old, 'other', ...added(26)]]);
+
+  // An answer that doesn't say which clips are in the album must not count as "none".
+  r = await addToAlbum({ lists: [old], found: () => undefined });
+  assert.match(r.log, /could not check which clips/i);
+  assert.deepStrictEqual([r.created.length, r.puts.length], [0, 0]);
 
   r = await addToAlbum({ lists: [[]] });
   assert.deepStrictEqual(r.puts, [added(1)]);

@@ -640,14 +640,16 @@
       async getAlbum(albumId) {
           const album = (await this.listAlbums()).find((a) => a.id === albumId) ?? null;
           // a save replaces the whole list, so an unreadable one must never be treated as empty
-          if (album && album.count === null) throw new Error(`Stopped: GoPro's reply has no valid clip list for album "${album.label}", so saving it could drop the clips already in it.`);
+          if (album && (album.count === null || !album.updatedAt)) throw new Error(`Stopped: GoPro's reply has no valid clip list or change time for album "${album.label}", so saving it could drop clips already in it.`);
           return album;
       }
       /** Which of these clips are already in the album. */
       async checkAlbum(albumId, mediaIds) {
           const reply = await this.send(`${API}/media/items/${encodeURIComponent(albumId)}/media/check`, { body: JSON.stringify({ medium_ids: mediaIds }) });
-          const data = reply ? JSON.parse(reply) : {};
-          return { found: data.found ?? [], notFound: data.not_found ?? [] };
+          const data = reply ? JSON.parse(reply) : null;
+          // read as "none", a reply without the list would add every clip a second time
+          if (!Array.isArray(data?.found)) throw new Error(`Stopped: could not check which clips are already in the album (unexpected reply: ${clip(reply, 120)})`);
+          return { found: data.found, notFound: data.not_found ?? [] };
       }
       /** Creates the hidden item that represents one clip inside an album. Returns its item id. */
       async createClipItem(mediaId, label) {
@@ -659,6 +661,7 @@
       }
       /** Saves the album's full item list. updated_at must be the album's current value (GoPro uses it to detect conflicts). */
       async saveAlbumItems(album, itemIds) {
+          if (!album.updatedAt) throw new Error('the album\'s change time is unknown'); // the caller reloads the album and tries again
           const body = JSON.stringify({ shared: album.shared ?? false, item_ids: itemIds, hero_id: album.heroId ?? itemIds[0] ?? null, updated_at: album.updatedAt });
           const reply = await this.send(`${API}/media/items/${encodeURIComponent(album.id)}`, { method: 'PUT', body });
           // GoPro accepted the PUT: an unreadable reply must not throw, or it would be retried as a failed save

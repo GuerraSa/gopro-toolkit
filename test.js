@@ -1,6 +1,6 @@
 // Run with: node test.js
 const assert = require('assert');
-const { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core } = require('./gopro-toolkit.user.js');
+const { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core, core, hlSelect, hlAdd, hlRemove, hlTest, hlRefreshControls } = require('./gopro-toolkit.user.js');
 
 const clip = (id, extra) => normalizeItem({ id, filename: 'GX010001.MP4', file_size: '1000', captured_at: '2024-06-01T10:00:00Z', type: 'Video', moments_count: '0', ...extra });
 
@@ -155,4 +155,91 @@ async function albumTests() {
   assert.doesNotMatch(r.log, /1 added/);
 }
 
-albumTests().then(() => console.log('all tests passed'));
+// HiLight Editor, with a fake page and fake GoPro replies.
+process.exitCode = 1; // until the async tests below finish
+(async () => {
+  await albumTests();
+
+  const item = clip('hl');
+  const els = { dryRun: { checked: true }, hlVideo: { currentTime: 1 }, hlCount: {}, hlStatus: {}, hlAdd: {}, hlTest: {} };
+  let saved = '{}', requests = 0, confirms = 0, tags = [];
+  const save = (hilightApi) => { saved = JSON.stringify({ hilightApi }); };
+  global.document = { getElementById: (id) => els[id] ?? null, querySelector: () => null, querySelectorAll: () => [] };
+  global.window = { confirm: () => { confirms++; return true; } };
+  // defineProperty: newer Node versions have a localStorage of their own
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => saved, setItem: (_, v) => { saved = v; } } });
+  core.library = [item];
+  core.api = {
+    getMoments: async () => { requests++; return [...tags]; },
+    getPreviewUrl: async () => 'https://example.com/clip.mp4',
+    addMoment: async (_, time) => { requests++; tags.push({ id: `m${time}`, time }); return ''; },
+    deleteMoment: async (_, id) => { requests++; tags = tags.filter((m) => m.id !== id); },
+  };
+
+  // Dry run: the clip previews, but every edit stops before a confirm box or request.
+  save({ add: true, remove: true, clip: 'x', detail: 'saved earlier' });
+  await hlSelect('hl');
+  assert.strictEqual(els.hlVideo.src, 'https://example.com/clip.mp4');
+  for (const [name, edit] of Object.entries({ add: hlAdd, remove: () => hlRemove({ id: 'm1000', time: 1000 }), test: hlTest })) {
+    requests = confirms = 0;
+    els.hlStatus.textContent = '';
+    const before = saved;
+    await edit();
+    assert.deepStrictEqual([requests, confirms, saved], [0, 0, before], name);
+    assert.match(els.hlStatus.textContent, /Dry run is on/, name);
+  }
+
+  // Without Dry run the same three calls do their work.
+  els.dryRun.checked = false;
+  save(null);
+  await hlTest();
+  const result = JSON.parse(saved).hilightApi;
+  assert.deepStrictEqual([result.add, result.remove, tags.length], [true, true, 0]);
+  await hlAdd();
+  assert.strictEqual(tags.length, 1);
+  await hlRemove(tags[0]);
+  assert.strictEqual(tags.length, 0);
+
+  // GoPro's list still shows the removed tag once, or the removal's reply was lost: the tag is gone, so both count as removed.
+  const { getMoments, deleteMoment } = core.api;
+  const late = () => {
+    let removed = null;
+    core.api.deleteMoment = async (id, tagId) => { removed = tags.find((m) => m.id === tagId); return deleteMoment(id, tagId); };
+    core.api.getMoments = async () => { const now = await getMoments(); if (removed) { now.push(removed); removed = null; } return now; };
+  };
+  const lost = () => { core.api.deleteMoment = async (...args) => { await deleteMoment(...args); throw new Error('HTTP 404'); }; };
+  for (const [when, setUp] of Object.entries({ late, lost })) {
+    setUp();
+    save(null);
+    await hlTest();
+    assert.strictEqual(JSON.parse(saved).hilightApi.remove, true, `${when}: test`);
+    await hlAdd();
+    await hlRemove(tags[0]);
+    assert.match(els.hlStatus.textContent, /^Removed/, `${when}: remove`);
+    Object.assign(core.api, { getMoments, deleteMoment });
+  }
+  // A removal that really failed is still reported.
+  core.api.deleteMoment = async () => { throw new Error('HTTP 500'); };
+  save(null);
+  await hlTest();
+  assert.strictEqual(JSON.parse(saved).hilightApi.remove, false);
+  assert.match(els.hlStatus.textContent, /HTTP 500/);
+  core.api.deleteMoment = deleteMoment;
+  tags = [];
+
+  // Adding needs the whole test, also for results saved by older versions.
+  for (const old of [null, { add: true }, { add: true, remove: false }]) {
+    save(old);
+    hlRefreshControls();
+    assert.strictEqual(els.hlAdd.disabled, true);
+    requests = 0;
+    await assert.rejects(core.addHilight(item, 2), /Test editing/);
+    assert.strictEqual(requests, 0);
+  }
+  save({ add: true, remove: true });
+  hlRefreshControls();
+  assert.strictEqual(els.hlAdd.disabled, false);
+
+  process.exitCode = 0;
+  console.log('all tests passed');
+})();

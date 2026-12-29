@@ -1349,9 +1349,9 @@
               log(`Add works: tag appeared at ${formatClock(toSeconds(tag.time))}`, 'success');
 
               if (!tag.id) return done('Add works, but GoPro gives tags no id, so removing cannot be tested. The test tag is still on the clip; remove it in the Quik app.', 'warn');
-              try { await this.api.deleteMoment(item.id, tag.id); }
+              let final;
+              try { final = await this.deleteTag(item.id, tag.id); }
               catch (error) { return done(`Add works, but removing does not (${errorMessage(error)}). The test tag is still on ${result.clip} at ${formatClock(toSeconds(tag.time))}; remove it in the Quik app.`); }
-              const final = await this.api.getMoments(item.id);
               if (final.some((m) => m.id === tag.id)) return done(`Add works, but the test tag did not go away after removing. It is still on ${result.clip}; remove it in the Quik app.`);
               if (final.length !== before.length) return done(`STOPPED: the clip now has ${final.length} tag(s) instead of ${before.length}. Check it in the Quik app.`, 'error');
               result.remove = true;
@@ -1362,9 +1362,20 @@
           }
           finally { this.running = false; this.notify(); }
       }
+      /** Removes a tag and returns the clip's tags afterwards. The tags decide, not the reply: a removal whose reply was lost is retried and then answers 404. */
+      async deleteTag(mediaId, momentId) {
+          let failure = null;
+          try { await this.api.deleteMoment(mediaId, momentId); }
+          catch (error) { failure = error; }
+          let tags = await this.api.getMoments(mediaId);
+          const there = () => tags.some((m) => m.id === momentId);
+          if (there() && !failure) { await sleep(2000); tags = await this.api.getMoments(mediaId); }
+          if (there() && failure) throw failure;
+          return tags;
+      }
       async addHilight(item, sec) {
           const api = getStored('hilightApi');
-          if (!api?.add) throw new Error('Run "Test editing on this clip" first');
+          if (!(api?.add && api?.remove)) throw new Error('"Test editing on this clip" has to pass completely first');
           const before = await this.api.getMoments(item.id);
           const t = fromSeconds(sec);
           if (before.some((m) => m.time === t)) return before;
@@ -1378,8 +1389,7 @@
           const api = getStored('hilightApi');
           if (!api?.remove) throw new Error('Removing has not been verified on your account yet');
           const before = await this.api.getMoments(item.id);
-          await this.api.deleteMoment(item.id, momentId);
-          const after = await this.api.getMoments(item.id);
+          const after = await this.deleteTag(item.id, momentId);
           if (after.some((m) => m.id === momentId) || after.length !== before.length - 1) throw new Error(`GoPro now reports ${after.length} tag(s)`);
           item.moments = after.length;
           return after;
@@ -1603,7 +1613,7 @@
   function hlRefreshControls() {
       const { add, test, tags } = hlEls();
       const api = getStored('hilightApi');
-      if (add) add.disabled = hl.busy || core.running || !hl.item || !api?.add;
+      if (add) add.disabled = hl.busy || core.running || !hl.item || !(api?.add && api?.remove);
       if (test) test.disabled = hl.busy || core.running || !hl.item;
       for (const b of tags?.querySelectorAll('button.hl-del') ?? []) b.disabled = hl.busy || core.running || !api?.remove;
   }
@@ -1687,7 +1697,14 @@
       try { await fn(); }
       finally { hl.busy = false; hlRefreshControls(); updateUI(); }
   }
+  /** Dry run covers the editor too: true means stop before any confirm box or request. */
+  function hlDryRun() {
+      if (!document.getElementById('dryRun')?.checked) return false;
+      hlStatus('Dry run is on, so nothing was changed. To add, remove or test tags, close the editor and untick Dry run.', 'bad');
+      return true;
+  }
   async function hlAdd() {
+      if (hlDryRun()) return;
       const { video } = hlEls();
       const sec = Number(video.currentTime) || 0;
       await hlRun(async () => {
@@ -1701,6 +1718,7 @@
       });
   }
   async function hlRemove(m) {
+      if (hlDryRun()) return;
       if (!window.confirm(`Remove the HiLight at ${formatClock(toSeconds(m.time))} from ${hl.item?.filename}?`)) return;
       await hlRun(async () => {
           try {
@@ -1713,6 +1731,7 @@
       });
   }
   async function hlTest() {
+      if (hlDryRun()) return;
       const { video } = hlEls();
       if (!hl.item) return;
       const sec = Number(video.currentTime) || 0;
@@ -1866,8 +1885,8 @@
   }
 
   try {
-      // Under Node (node test.js) hand the pure functions to the test instead of building the UI
-      if (typeof window === 'undefined') { module.exports = { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core }; return; }
+      // Under Node (node test.js) hand these to the test instead of building the UI; the hl* functions need a fake page
+      if (typeof window === 'undefined') { module.exports = { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core, core, hlSelect, hlAdd, hlRemove, hlTest, hlRefreshControls }; return; }
       init();
   }
   catch (error) {

@@ -14,7 +14,7 @@ A [Tampermonkey](https://www.tampermonkey.net/) userscript for bulk-organizing y
   - File size, resolution and duration
   - **HiLight tags**: has HiLights, no HiLights, or **at least N tags**
   - Duplicates only, hide edits (MultiClipEdit), sort by size
-- **Add to Album**: adds every match to one of your existing GoPro albums. Clips already in the album are skipped.
+- **Add to Album**: adds every match to one of your existing GoPro albums. Clips already in the album are skipped. If a reply from GoPro doesn't clearly show what the album holds, it stops instead of saving, so clips already there can't be lost.
 - **HiLights**: lists the HiLight times of every matching clip, and includes a HiLight Editor where you can preview a clip and add or remove its tags.
 - **Stats**: totals by type, camera and year.
 - **Export**: metadata as CSV or JSON, or temporary download links in a format the aria2 downloader can read.

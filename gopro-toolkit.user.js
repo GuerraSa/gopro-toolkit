@@ -561,7 +561,9 @@
       if (token) headers.authorization = `Bearer ${token}`;
       try {
           const response = await fetch(url, { method, headers, credentials: 'include', ...(body !== null ? { body } : {}) });
-          return { status: response.status, ok: response.ok, text: await response.text() };
+          // an accepted PUT (the album save) whose reply can't be read must not be sent again
+          const text = await response.text().catch((error) => { if (method !== 'PUT' || !response.ok) throw error; return ''; });
+          return { status: response.status, ok: response.ok, text };
       }
       catch (error) {
           // shortcut: fetch errors can't tell "blocked" from "connection dropped after saving", so a write may go twice here; only matters on a flaky network
@@ -636,13 +638,18 @@
           return [...found.values()];
       }
       async getAlbum(albumId) {
-          return (await this.listAlbums()).find((a) => a.id === albumId) ?? null;
+          const album = (await this.listAlbums()).find((a) => a.id === albumId) ?? null;
+          // a save replaces the whole list, so an unreadable one must never be treated as empty
+          if (album && (album.count === null || !album.updatedAt)) throw new Error(`Stopped: GoPro's reply has no valid clip list or change time for album "${album.label}", so saving it could drop clips already in it.`);
+          return album;
       }
       /** Which of these clips are already in the album. */
       async checkAlbum(albumId, mediaIds) {
           const reply = await this.send(`${API}/media/items/${encodeURIComponent(albumId)}/media/check`, { body: JSON.stringify({ medium_ids: mediaIds }) });
-          const data = reply ? JSON.parse(reply) : {};
-          return { found: data.found ?? [], notFound: data.not_found ?? [] };
+          const data = reply ? JSON.parse(reply) : null;
+          // read as "none", a reply without the list would add every clip a second time
+          if (!Array.isArray(data?.found)) throw new Error(`Stopped: could not check which clips are already in the album (unexpected reply: ${clip(reply, 120)})`);
+          return { found: data.found, notFound: data.not_found ?? [] };
       }
       /** Creates the hidden item that represents one clip inside an album. Returns its item id. */
       async createClipItem(mediaId, label) {
@@ -650,15 +657,17 @@
           const data = reply ? JSON.parse(reply) : null;
           if (!data?.id || data.type !== 'medium') throw new Error(`unexpected reply: ${clip(reply, 120)}`);
           if (data.medium?.id && data.medium.id !== mediaId) throw new Error('GoPro returned a different clip');
-          return data.id;
+          return String(data.id); // album lists are compared as strings
       }
       /** Saves the album's full item list. updated_at must be the album's current value (GoPro uses it to detect conflicts). */
       async saveAlbumItems(album, itemIds) {
+          if (!album.updatedAt) throw new Error('the album\'s change time is unknown'); // the caller reloads the album and tries again
           const body = JSON.stringify({ shared: album.shared ?? false, item_ids: itemIds, hero_id: album.heroId ?? itemIds[0] ?? null, updated_at: album.updatedAt });
           const reply = await this.send(`${API}/media/items/${encodeURIComponent(album.id)}`, { method: 'PUT', body });
-          const updated = normalizeAlbum(reply ? JSON.parse(reply) : null);
-          if (!updated) throw new Error(`unexpected reply: ${clip(reply, 120)}`);
-          return updated;
+          // GoPro accepted the PUT: an unreadable reply must not throw, or it would be retried as a failed save
+          let data = null;
+          try { data = JSON.parse(reply); } catch { /* lists no items, so the caller stops */ }
+          return normalizeAlbum(data) ?? { itemIds: [] };
       }
       /*
        * HiLight tags ("moments").
@@ -972,12 +981,13 @@
   const isGoProApiUrl = (url) => /^https:\/\/api\.gopro\.com\//i.test(String(url));
   function normalizeAlbum(raw) {
       if (!raw || typeof raw !== 'object' || raw.type !== 'collection' || raw.root === true || !raw.id) return null;
+      const listed = Array.isArray(raw.item_ids) && raw.item_ids.every((id) => (typeof id === 'string' && id !== '') || typeof id === 'number');
       return {
           id: String(raw.id),
           label: raw.title ?? raw.name ?? 'Untitled album',
           internalLabel: raw.label ?? 'mural',
-          itemIds: Array.isArray(raw.item_ids) ? raw.item_ids.map(String) : [],
-          count: Array.isArray(raw.item_ids) ? raw.item_ids.length : null,
+          itemIds: listed ? raw.item_ids.map(String) : [],
+          count: listed ? raw.item_ids.length : null,
           heroId: raw.hero_id ?? null,
           shared: typeof raw.shared === 'boolean' ? raw.shared : false,
           updatedAt: raw.updated_at ?? null,
@@ -1240,7 +1250,7 @@
       /**
        * Same three steps GoPro's page uses: check -> create one item per new clip -> save the album's item list.
        * Clips go 25 at a time and every batch is saved before the next starts, so stopping midway leaves the
-       * album consistent. GoPro's reply is checked after every save to confirm the new items are really in it.
+       * album consistent. GoPro's reply is checked after every save to confirm every item sent, old and new, is in it, and that it is the same album.
        */
       async addToAlbum(items) {
           let album = await this.api.getAlbum(this.targetAlbum.id);
@@ -1267,16 +1277,19 @@
               }, () => true); // finish the batch even if Stop is pressed, so nothing is left half-done
               if (!made.length) continue;
               const ids = made.sort((a, b) => a.order - b.order).map((x) => x.id);
-              let saved;
-              try { saved = await this.api.saveAlbumItems(album, [...album.itemIds, ...ids]); }
+              let sent = [...album.itemIds, ...ids], saved;
+              try { saved = await this.api.saveAlbumItems(album, sent); }
               catch (error) {
                   log(`Saving the album failed (${errorMessage(error)}); reloading it and retrying once`, 'warn');
                   album = await this.api.getAlbum(album.id);
                   if (!album) throw new Error('The album disappeared');
-                  saved = await this.api.saveAlbumItems(album, [...album.itemIds, ...ids.filter((id) => !album.itemIds.includes(id))]);
+                  sent = [...album.itemIds, ...ids.filter((id) => !album.itemIds.includes(id))];
+                  saved = await this.api.saveAlbumItems(album, sent);
               }
-              const missing = ids.filter((id) => !saved.itemIds.includes(id));
-              if (missing.length) throw new Error(`STOPPED: GoPro saved the album but ${missing.length} new item(s) are not in it. Nothing else was sent.`);
+              const kept = new Set(saved.itemIds);
+              const missing = sent.filter((id) => !kept.has(id));
+              if (missing.length) throw new Error(`STOPPED: GoPro accepted the save but its reply lacks ${missing.length} item(s) that were sent (old or new). Check the album on the GoPro page. No further batch was sent.`);
+              if (saved.id !== album.id) throw new Error('STOPPED: GoPro\'s reply to the save is for a different album. Check your albums on the GoPro page. No further batch was sent.');
               album = saved;
               added += ids.length;
               log(`Added ${added}/${todo.length} (album now has ${album.itemIds.length} item(s))`);
@@ -1854,7 +1867,7 @@
 
   try {
       // Under Node (node test.js) hand the pure functions to the test instead of building the UI
-      if (typeof window === 'undefined') { module.exports = { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds }; return; }
+      if (typeof window === 'undefined') { module.exports = { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core }; return; }
       init();
   }
   catch (error) {

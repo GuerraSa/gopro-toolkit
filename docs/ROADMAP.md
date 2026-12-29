@@ -23,8 +23,9 @@ Phases in order. Build only what the current phase needs. Tick an item when it's
 **Done when:** a pull request goes through both reviews and CI and is merged.
 
 ## Phase 1 — Tests for the actions
-Today `test.js` covers the duplicate and HiLight filters and the HiLight time conversion.
-- [ ] Add to Album: skips clips already there, retries a failed save once without adding a clip twice, stops when GoPro's reply lacks a new clip
+Today `test.js` covers the duplicate and HiLight filters, the HiLight time conversion and Add to Album.
+- [x] Add to Album: skips clips already there, retries a failed save once without adding a clip twice, stops when GoPro's reply lacks a new clip
+  - 2026-12-29: it also stops when a reply doesn't show what the album holds
 - [ ] Download: skips files downloaded earlier, and remembers new ones after Stop
 - [ ] The other filters: date, filename, size, resolution, duration
 - [ ] The CSV export

@@ -1,6 +1,6 @@
 // Run with: node test.js
 const assert = require('assert');
-const { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds } = require('./gopro-toolkit.user.js');
+const { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core } = require('./gopro-toolkit.user.js');
 
 const clip = (id, extra) => normalizeItem({ id, filename: 'GX010001.MP4', file_size: '1000', captured_at: '2024-06-01T10:00:00Z', type: 'Video', moments_count: '0', ...extra });
 
@@ -32,4 +32,127 @@ assert.strictEqual(fromSeconds(90), 90000);
 assert.strictEqual(toSeconds(0), 0);
 assert.strictEqual(toSeconds(fromSeconds(12.3456)), 12.346);
 
-console.log('all tests passed');
+// Add to Album, against fake replies at fetch level. Nothing here reaches the network.
+global.document = { cookie: '', querySelector: () => null };
+
+// lists: item_ids for each album list reply. saves: for each PUT, 500, a raw reply body (string),
+// null (HTTP 200 whose body can't be read) or (sent) => item_ids in the reply. The last entry of each repeats.
+async function addToAlbum({ lists, saves = [(sent) => sent], count = 1, inAlbum = [], found = (ids) => ids, version = ['v1'], newId = (mediaId) => `item-${mediaId}` }) {
+  const calls = { lists: 0, albums: 0, checks: 0, created: [], puts: [] };
+  const next = (list, n) => list[Math.min(n, list.length - 1)];
+  // version: updated_at for each album GoPro sends, in the list or as a save's reply. The last entry repeats.
+  const album = (item_ids) => ({ type: 'collection', id: 'album-1', title: 'Test album', item_ids, updated_at: next(version, calls.albums++) });
+  const reply = (data, status = 200) => ({ status, ok: status < 300, text: async () => JSON.stringify(data) });
+  global.fetch = async (url, { method, body }) => {
+    const path = url.replace('https://api.gopro.com', '').split('?')[0];
+    const sent = body ? JSON.parse(body) : null;
+    if (method === 'GET' && path === '/media/items') return reply({ items: [album(next(lists, calls.lists++))] });
+    if (method === 'POST' && path === '/media/items/album-1/media/check') {
+      calls.checks++;
+      return reply({ found: found(sent.medium_ids.filter((id) => inAlbum.includes(id))) });
+    }
+    if (method === 'POST' && path === '/media/items') {
+      calls.created.push(sent.medium_id);
+      return reply({ type: 'medium', id: newId(sent.medium_id) });
+    }
+    if (method === 'PUT' && path === '/media/items/album-1') {
+      const save = next(saves, calls.puts.push(sent.item_ids) - 1);
+      if (save === null) return { status: 200, ok: true, text: async () => { throw new Error('body lost'); } };
+      if (typeof save === 'string') return { status: 200, ok: true, text: async () => save };
+      return save === 500 ? reply({}, 500) : reply(album(save(sent.item_ids)));
+    }
+    throw new Error(`unexpected request: ${method} ${url}`);
+  };
+  const core = new Core();
+  core.setLibrary(Array.from({ length: count }, (_, i) => clip(`m${i}`)));
+  const lines = [], errors = [];
+  const { log, error } = console;
+  console.log = (...args) => lines.push(args.join(' '));
+  console.error = (...args) => { lines.push(args.join(' ')); errors.push(args.join(' ')); };
+  try { await core.run('addToAlbum', {}, {}, { album: { id: 'album-1', label: 'Test album' } }); }
+  finally { Object.assign(console, { log, error }); }
+  return { ...calls, log: lines.join('\n'), errors: errors.join('\n') };
+}
+
+async function albumTests() {
+  const old = ['old-1', 'old-2'];
+  const added = (n) => Array.from({ length: n }, (_, i) => `item-m${i}`);
+  let r;
+
+  // A list that can't be trusted stops before anything is created or saved.
+  for (const bad of [undefined, 'old-1', ['old-1', null], ['']]) {
+    r = await addToAlbum({ lists: [bad] });
+    assert.match(r.log, /no valid clip list/);
+    assert.deepStrictEqual([r.checks, r.created.length, r.puts.length], [0, 0, 0]);
+  }
+  r = await addToAlbum({ lists: [old, undefined], saves: [500] });
+  assert.match(r.log, /no valid clip list/);
+  assert.strictEqual(r.puts.length, 1);
+
+  // Without updated_at GoPro can't see that the album changed meanwhile: a save would overwrite that change.
+  r = await addToAlbum({ lists: [old], version: [undefined] });
+  assert.match(r.log, /no valid clip list or change time/);
+  assert.deepStrictEqual([r.created.length, r.puts.length], [0, 0]);
+  r = await addToAlbum({ lists: [old, [...old, 'other', ...added(25)]], version: ['v1', undefined, 'v2'], count: 26 });
+  assert.deepStrictEqual(r.puts, [[...old, ...added(25)], [...old, 'other', ...added(26)]]);
+
+  // An answer that doesn't say which clips are in the album must not count as "none".
+  r = await addToAlbum({ lists: [old], found: () => undefined });
+  assert.match(r.log, /could not check which clips/i);
+  assert.deepStrictEqual([r.created.length, r.puts.length], [0, 0]);
+
+  r = await addToAlbum({ lists: [[]] });
+  assert.deepStrictEqual(r.puts, [added(1)]);
+  assert.match(r.log, /1 added, 0 already there, 0 failed/);
+
+  r = await addToAlbum({ lists: [old], count: 26 });
+  assert.deepStrictEqual(r.puts, [[...old, ...added(25)], [...old, ...added(26)]]);
+  assert.match(r.log, /26 added/);
+
+  // A reply lacking any sent item, old or new, or the whole list, stops further batches.
+  for (const save of [(sent) => sent.filter((id) => id !== 'old-1'), (sent) => sent.filter((id) => id !== 'item-m0'), () => undefined]) {
+    r = await addToAlbum({ lists: [old], saves: [save], count: 26 });
+    assert.match(r.log, /STOPPED/);
+    assert.deepStrictEqual([r.puts.length, r.created.length], [1, 25]);
+  }
+
+  // A 200 reply that can't be read may mean the save happened: stop, never send it again.
+  for (const body of ['{}', 'not json', '', null]) {
+    r = await addToAlbum({ lists: [old], saves: [body], count: 26 });
+    assert.match(r.log, /STOPPED/);
+    assert.deepStrictEqual([r.puts.length, r.created.length], [1, 25]);
+  }
+
+  // A reply for another album, even with every sent item, never becomes the target of the next save.
+  const other = JSON.stringify({ type: 'collection', id: 'album-2', item_ids: [...old, ...added(25)] });
+  r = await addToAlbum({ lists: [old], saves: [other], count: 26 });
+  assert.match(r.log, /STOPPED: .*different album/);
+  assert.deepStrictEqual([r.puts.length, r.created.length], [1, 25]);
+
+  // Numeric item ids from GoPro match the string ids of an album list.
+  const newId = (mediaId) => 100 + Number(mediaId.slice(1));
+  r = await addToAlbum({ lists: [old], count: 2, newId });
+  assert.deepStrictEqual(r.puts, [[...old, '100', '101']]);
+  assert.match(r.log, /2 added/);
+  r = await addToAlbum({ lists: [old, [...old, 100, 101]], saves: [500, (sent) => sent], count: 2, newId });
+  assert.deepStrictEqual(r.puts[1], [...old, '100', '101']);
+  assert.match(r.log, /2 added/);
+
+  r = await addToAlbum({ lists: [old], count: 3, inAlbum: ['m1'] });
+  assert.deepStrictEqual(r.created.sort(), ['m0', 'm2']);
+  assert.match(r.log, /1 clip\(s\) are already in the album and will be skipped/);
+
+  // One retry, never adding a clip twice.
+  for (const reloaded of [old, [...old, ...added(2)]]) {
+    r = await addToAlbum({ lists: [old, reloaded], saves: [500, (sent) => sent], count: 2 });
+    assert.deepStrictEqual(r.puts, [[...old, ...added(2)], [...old, ...added(2)]]);
+    assert.match(r.log, /2 added/);
+  }
+  r = await addToAlbum({ lists: [old], saves: [500] });
+  assert.strictEqual(r.puts.length, 2);
+  // The final error line, not the per-attempt or retry messages.
+  assert.match(r.errors, /^\[GoPro Toolkit\] \[[^\]]*\] HTTP 500/m);
+  assert.doesNotMatch(r.log, /1 added/);
+}
+
+albumTests().then(() => console.log('all tests passed'));

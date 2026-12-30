@@ -1,6 +1,6 @@
 // Run with: node test.js
 const assert = require('assert');
-const { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core, core, hlSelect, hlAdd, hlRemove, hlTest, hlRefreshControls, openHilightEditor, updateUI } = require('./gopro-toolkit.user.js');
+const { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, itemsToCsv, toSeconds, fromSeconds, Core, core, hlSelect, hlAdd, hlRemove, hlTest, hlRefreshControls, openHilightEditor, updateUI } = require('./gopro-toolkit.user.js');
 
 const clip = (id, extra) => normalizeItem({ id, filename: 'GX010001.MP4', file_size: '1000', captured_at: '2024-06-01T10:00:00Z', type: 'Video', moments_count: '0', ...extra });
 
@@ -31,6 +31,69 @@ assert.ok(validateFilter({ hilights: 'without', minMoments: '2' }));
 assert.strictEqual(fromSeconds(90), 90000);
 assert.strictEqual(toSeconds(0), 0);
 assert.strictEqual(toSeconds(fromSeconds(12.3456)), 12.346);
+
+// Form values are strings. Match local date boundaries to the same instants in UTC.
+const pick = (items, f) => applyFilters(items, f).map((i) => i.id);
+const day = (n) => `2024-06-0${n}T00:00`;
+const at = (n) => new Date(day(n)).toISOString();
+
+// Both dates count. Uploads follow capture by one day.
+const dated = [1, 2, 3, 4].map((n) => clip(`d${n}`, { captured_at: at(n), created_at: at(n + 1) }));
+dated.push(clip('undated', { captured_at: null, created_at: null }));
+const range = { lowerBoundaryDate: day(2), higherBoundaryDate: day(3) };
+assert.deepStrictEqual(pick(dated, range), ['d2', 'd3']);
+assert.deepStrictEqual(pick(dated, { ...range, dateType: 'uploaded' }), ['d1', 'd2']);
+assert.deepStrictEqual(pick(dated, { ...range, intervalType: 'exclude' }), ['d1', 'd4', 'undated']);
+assert.deepStrictEqual(pick(dated, { lowerBoundaryDate: day(3) }), ['d3', 'd4']);
+assert.deepStrictEqual(pick(dated, { higherBoundaryDate: day(2) }), ['d1', 'd2']);
+
+// Filename matching is case-sensitive and treats missing names as empty strings.
+const named = [clip('gx'), clip('gh', { filename: 'GH010002.MP4' }), clip('unnamed', { filename: null })];
+assert.deepStrictEqual(pick(named, { fileNameRegex: '^GX' }), ['gx']);
+assert.deepStrictEqual(pick(named, { fileNameRegex: '^GX', fileNameMatchType: 'exclude' }), ['gh', 'unnamed']);
+assert.deepStrictEqual(pick(named, { fileNameRegex: 'mp4|null' }), []);
+
+// Size limits are exclusive, with 1048576 bytes per MB.
+const sized = [1, 2, 3].map((n) => clip(`${n}MB`, { file_size: String(n * 1048576) }));
+sized.push(clip('unknown', { file_size: null }));
+assert.deepStrictEqual(pick(sized, { minSizeMb: '1' }), ['2MB', '3MB']);
+assert.deepStrictEqual(pick(sized, { maxSizeMb: '3' }), ['1MB', '2MB']);
+assert.deepStrictEqual(pick(sized, { minSizeMb: '1', maxSizeMb: '3' }), ['2MB']);
+
+// Resolution limits are inclusive. Unknown dimensions fail even a minimum of zero.
+const shaped = [['wide', 1920, 1080], ['tall', 1080, 1920], ['4k', 3840, 2160], ['unknown', null, null]]
+  .map(([id, width, height]) => clip(id, { width, height }));
+assert.deepStrictEqual(pick(shaped, { minWidth: '1920' }), ['wide', '4k']);
+assert.deepStrictEqual(pick(shaped, { minHeight: '1920' }), ['tall', '4k']);
+assert.deepStrictEqual(pick(shaped, { minWidth: '0' }), ['wide', 'tall', '4k']);
+assert.deepStrictEqual(pick(shaped, { minHeight: '0' }), ['wide', 'tall', '4k']);
+
+// Duration limits are inclusive seconds. Clip durations are in milliseconds.
+const timed = [9, 10, 30, 31].map((s) => clip(`${s}s`, { source_duration: String(s * 1000) }));
+timed.push(clip('unknown'));
+assert.deepStrictEqual(pick(timed, { minDuration: '10' }), ['10s', '30s', '31s']);
+assert.deepStrictEqual(pick(timed, { maxDuration: '30' }), ['9s', '10s', '30s']);
+assert.deepStrictEqual(pick(timed, { minDuration: '10', maxDuration: '30' }), ['10s', '30s']);
+assert.deepStrictEqual(pick(timed, { minDuration: '0' }), ['9s', '10s', '30s', '31s']);
+
+// Distinct values make swapped CSV columns visible.
+const csvHeader = 'id,filename,title,type,cameraModel,capturedAt,capturedAtTimezone,uploadedAt,sizeBytes,width,height,durationMs,hilightTags,readyToView,itemCount,token';
+const full = clip('c1', {
+  content_title: 'Title', camera_model: 'Camera', captured_at_timezone: 'UTC', created_at: '2024-06-02T10:00:00Z',
+  width: '1920', height: '1080', source_duration: '5000', moments_count: '2', ready_to_view: 'ready', item_count: '3', token: 'fake',
+});
+assert.strictEqual(itemsToCsv([]), csvHeader);
+assert.strictEqual(itemsToCsv([full]), `${csvHeader}\r\nc1,GX010001.MP4,Title,Video,Camera,2024-06-01T10:00:00Z,UTC,2024-06-02T10:00:00Z,1000,1920,1080,5000,2,ready,3,fake`);
+
+// Quote separators, quotes and line breaks. Prefix potential spreadsheet formulas with an apostrophe.
+for (const [title, cell] of [
+  [null, ''], ['a-b', 'a-b'], ['a,b', '"a,b"'], ['say "hi"', '"say ""hi"""'], ['a\nb', '"a\nb"'], ['a\rb', '"a\rb"'],
+  ['=1', "'=1"], ['+1', "'+1"], ['-1', "'-1"], ['@a', "'@a"], ['\ta', "'\ta"], ['\ra', '"\'\ra"'],
+  ['=a,"b"', '"\'=a,""b"""'], [{ a: 1 }, '"{""a"":1}"'],
+]) {
+  const csv = itemsToCsv([clip('e', { content_title: title })]);
+  assert.ok(csv.startsWith(`${csvHeader}\r\ne,GX010001.MP4,${cell},Video,`), JSON.stringify(title));
+}
 
 // Add to Album, against fake replies at fetch level. Nothing here reaches the network.
 global.document = { cookie: '', querySelector: () => null };

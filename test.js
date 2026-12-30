@@ -74,6 +74,43 @@ async function addToAlbum({ lists, saves = [(sent) => sent], count = 1, inAlbum 
   return { ...calls, log: lines.join('\n'), errors: errors.join('\n') };
 }
 
+async function libraryTests() {
+  const page = (total_pages, ...ids) => ({
+    _pages: { total_pages }, _embedded: { media: ids.map(id => ({ id })) },
+  });
+  async function load(reply) {
+    const core = new Core();
+    core.api.request = async url => reply(Number(new URL(url).searchParams.get('page')));
+    const lines = [];
+    const { log } = console;
+    console.log = line => lines.push(line);
+    try { assert.strictEqual(await core.loadLibrary(), true); }
+    finally { console.log = log; }
+    return { ids: core.library.map(item => item.id), log: lines.join('\n') };
+  }
+
+  let r = await load(n => n === 1 ? page(5, 'a') : page(5));
+  assert.deepStrictEqual(r.ids, ['a']);
+  assert.match(r.log, /page 2 of 5 was empty/i);
+  assert.doesNotMatch(r.log, /Library loaded:/);
+
+  r = await load(n => page(n === 1 ? 3 : undefined, String(n)));
+  assert.deepStrictEqual(r.ids, ['1', '2', '3']);
+  assert.match(r.log, /Library loaded: 3 items/);
+
+  r = await load(() => page(undefined, ...Array.from({ length: 100 }, (_, i) => String(i))));
+  assert.strictEqual(r.ids.length, 100);
+  assert.match(r.log, /may be incomplete/i);
+  assert.doesNotMatch(r.log, /Library loaded:/);
+
+  r = await load(() => page(10001, 'a'));
+  assert.match(r.log, /page limit/i);
+  assert.doesNotMatch(r.log, /Library loaded:/);
+
+  assert.match((await load(n => page(2, String(n)))).log, /Library loaded: 2 items/);
+  assert.match((await load(() => page(0))).log, /Library loaded: 0 items/);
+}
+
 async function albumTests() {
   const old = ['old-1', 'old-2'];
   const added = (n) => Array.from({ length: n }, (_, i) => `item-m${i}`);
@@ -158,6 +195,7 @@ async function albumTests() {
 // HiLight Editor, with a fake page and fake GoPro replies.
 process.exitCode = 1; // until the async tests below finish
 (async () => {
+  await libraryTests();
   await albumTests();
 
   const item = clip('hl');

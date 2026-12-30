@@ -604,7 +604,7 @@
           const data = await this.request(url, { accept: ACCEPT_SEARCH });
           return {
               media: data?._embedded?.media ?? [],
-              totalPages: Number(data?._pages?.total_pages) || 1,
+              totalPages: Number(data?._pages?.total_pages) || undefined,
           };
       }
       async getDownloadInfo(id) {
@@ -1035,16 +1035,22 @@
           try { this.onLibraryChange?.(); } catch (e) { console.error(e); }
           this.notify();
       }
-      /** All-or-nothing: a failed page aborts the load, so a partial library is never used for actions. */
+      /** Request failures abort the load. Incomplete pagination keeps collected clips with a warning. */
       async fetchLibrary() {
           const byId = new Map();
-          let page = 1, totalPages = 1;
+          let page = 1, totalPages = 1, warning = '';
           const started = Date.now();
           while (page <= totalPages && page <= MAX_PAGES) {
               if (!this.running) return null;
               const { media, totalPages: tp } = await this.api.searchPage(page);
-              totalPages = tp;
-              if (!media.length) break;
+              totalPages = tp ?? totalPages;
+              if (!media.length) {
+                  if (page > 1 || totalPages > 1) warning = `Page ${page} of ${totalPages} was empty.`;
+                  break;
+              }
+              if (page === 1 && tp == null && media.length >= PAGE_SIZE) {
+                  warning = 'The first page was full and GoPro gave no page count.';
+              }
               for (const raw of media) {
                   const item = normalizeItem(raw);
                   if (item.id) byId.set(item.id, item);
@@ -1054,7 +1060,9 @@
           }
           if (!this.running) return null;
           const items = [...byId.values()];
-          log(`Library loaded: ${items.length} items, ${formatBytes(sumSize(items))} in ${timeToHHMMSS(Date.now() - started)}`, 'success');
+          if (page > MAX_PAGES && page <= totalPages) warning = `Reached the page limit of ${MAX_PAGES}.`;
+          if (warning) log(`${warning} The library list may be incomplete (${items.length} items).`, 'warn');
+          else log(`Library loaded: ${items.length} items, ${formatBytes(sumSize(items))} in ${timeToHHMMSS(Date.now() - started)}`, 'success');
           return items;
       }
       async loadLibrary() {

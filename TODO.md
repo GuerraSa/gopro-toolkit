@@ -2,6 +2,9 @@
 
 Small open items: bugs and requests that aren't in a phase of `docs/ROADMAP.md` yet, most important first. `aihub workflow --auto` does the first unchecked one, so each is a task an agent can finish alone: a short line, with where in the code and "Done when:" indented below it. What waits on the owner goes in `docs/chats/NEXT.md` instead.
 
+- [ ] Leave the clip token out of the CSV and JSON exports, if it opens a clip
+  Where: gopro-toolkit.user.js:901 (`CSV_HEADERS`) and the JSON export, which saves the raw item. Nothing else uses the token. If GoPro accepts it without a sign-in, a shared export opens private clips. Found by reading the code; whether the token works alone was not checked.
+  Done when: the owner has checked one token in a signed-out browser; if it works, neither export has it and a test covers both.
 - [x] Make the HiLight Editor respect Dry run
   Where: gopro-toolkit.user.js:1677, 1690 and 1702 (`hlAdd`, `hlRemove`, `hlTest`). Dry run is only read in `runAction` (line 1546), and the editor doesn't go through it. With Dry run ticked, adding, removing or testing a tag still changes the clip in the cloud, though the README says a dry run changes nothing. Read in the code, not reproduced.
   Done when: with Dry run ticked the editor can preview clips but sends no add or remove request, its status line says why, and a test covers the check.

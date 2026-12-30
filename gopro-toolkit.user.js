@@ -1918,7 +1918,7 @@
 
   try {
       // Under Node (node test.js) hand these to the test instead of building the UI; the hl* functions need a fake page
-      if (typeof window === 'undefined') { module.exports = { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core, core, hlSelect, hlAdd, hlRemove, hlTest, hlRefreshControls, openHilightEditor, updateUI }; return; }
+      if (typeof window === 'undefined') { module.exports = { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, itemsToCsv, toSeconds, fromSeconds, Core, core, hlSelect, hlAdd, hlRemove, hlTest, hlRefreshControls, openHilightEditor, updateUI }; return; }
       init();
   }
   catch (error) {

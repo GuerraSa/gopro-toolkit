@@ -1,11 +1,12 @@
 # Start here
 
-Last updated: 2026-12-29. **Where we are:** v1.5.0 is the latest version, with every feature in the README. The project template was added on 2026-12-24.
+Last updated: 2026-12-30. **Where we are:** v1.5.0 is the latest version, with every feature in the README. Phase 1 test coverage is complete.
 
 **Next:**
 
 1. The open items in `TODO.md`.
-2. Phase 1 in `docs/ROADMAP.md`.
+2. Confirm CI passes on a pull request to finish Phase 0 in `docs/ROADMAP.md`.
+3. Phase 2 in `docs/ROADMAP.md` covers releases from a version tag.
 
 How we got here, newest first: `docs/chats/history.md`, and each chat's report in `docs/chats/`.
 

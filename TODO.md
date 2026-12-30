@@ -5,7 +5,7 @@ Small open items: bugs and requests that aren't in a phase of `docs/ROADMAP.md` 
 - [x] Make the HiLight Editor respect Dry run
   Where: gopro-toolkit.user.js:1677, 1690 and 1702 (`hlAdd`, `hlRemove`, `hlTest`). Dry run is only read in `runAction` (line 1546), and the editor doesn't go through it. With Dry run ticked, adding, removing or testing a tag still changes the clip in the cloud, though the README says a dry run changes nothing. Read in the code, not reproduced.
   Done when: with Dry run ticked the editor can preview clips but sends no add or remove request, its status line says why, and a test covers the check.
-- [ ] Warn when the library list comes back incomplete
+- [x] Warn when the library list comes back incomplete
   Where: gopro-toolkit.user.js:1036 (`fetchLibrary`). An empty page before the last one ends the loop, and the partial list is reported as "Library loaded". Exports, downloads and album adds then miss clips. Reproduced in Node with fake replies: page 2 of 5 empty gave a successful load with only page 1's clips.
   Done when: in a test, an empty page 2 of 5 logs a warning that names the page instead of the success line, and a normal load still logs success.
 - [ ] Show when the library was really loaded

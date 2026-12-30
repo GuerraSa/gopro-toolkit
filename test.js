@@ -402,6 +402,12 @@ process.exitCode = 1; // until the async tests below finish
   assert.strictEqual(await core.refreshAlbums(), null);
   assert.strictEqual(core.busy, false);
 
+  els.libStatus = { classList: { add() {}, remove() {} } };
+  assert.ok(core.loadedAt instanceof Date);
+  core.loadedAt = new Date(2020, 0, 1, 1, 2, 3);
+  updateUI();
+  assert.match(els.libStatus.textContent, /loaded 01:02:03$/);
+
   saved = JSON.stringify({ downloaded: { old: 1000 } });
   core.setLibrary(['old', 'done', 'pending', 'queued'].map(id => clip(id)));
   const downloads = [], aborted = [], sources = [];

@@ -340,7 +340,7 @@
           <button type="button" id="exportJson" title="Download the raw metadata as a JSON file">Export JSON</button>
           <button type="button" id="exportLinks" title="Save temporary download links (aria2 input file)">Export Links</button>
           <button type="button" id="download" title="Download the original files">Download</button>
-          <button type="button" id="listHilights" title="Log the HiLight tag times of every matching clip">List HiLights</button>
+          <button type="button" id="listHilights" title="Log the HiLight tag times of the first 300 matching clips">List HiLights</button>
           <button type="button" id="openHilightEditor" title="Preview clips and view / edit their HiLight tags">HiLight Editor</button>
           <button type="button" id="addToAlbum" title="Add the matching items to the album chosen below">Add to Album</button>
         </div>
@@ -461,7 +461,7 @@
       const total = Math.floor(time / 1000);
       return [Math.floor(total / 3600), Math.floor((total % 3600) / 60), total % 60].map((n) => String(n).padStart(2, '0')).join(':');
   }
-  const clock = () => new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const clock = (date = new Date()) => date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   function debounce(fn, wait) {
       let timer = null;
       return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), wait); };
@@ -1491,7 +1491,7 @@
       const status = document.getElementById('libStatus');
       if (status) {
           if (core.library) {
-              status.textContent = `${core.library.length.toLocaleString()} items · ${formatBytes(sumSize(core.library))} · loaded ${clock()}`;
+              status.textContent = `${core.library.length.toLocaleString()} items · ${formatBytes(sumSize(core.library))} · loaded ${clock(core.loadedAt)}`;
               status.classList.add('ok');
           }
           else { status.textContent = 'Not loaded yet'; status.classList.remove('ok'); }

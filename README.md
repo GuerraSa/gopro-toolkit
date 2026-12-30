@@ -15,7 +15,7 @@ A [Tampermonkey](https://www.tampermonkey.net/) userscript for bulk-organizing y
   - **HiLight tags**: has HiLights, no HiLights, or **at least N tags**
   - Duplicates only, hide edits (MultiClipEdit), sort by size
 - **Add to Album**: adds every match to one of your existing GoPro albums. Clips already in the album are skipped. If a reply from GoPro doesn't clearly show what the album holds, it stops instead of saving, so clips already there can't be lost.
-- **HiLights**: lists the HiLight times of every matching clip, and includes a HiLight Editor where you can preview a clip and add or remove its tags.
+- **List HiLights** reads tag times for the first 300 matching clips. The **HiLight Editor** lists the first 500 matches and lets you preview clips and add or remove tags.
 - **Stats**: totals by type, camera and year.
 - **Export**: metadata as CSV or JSON, or temporary download links in a format the aria2 downloader can read.
 - **Download**: downloads the original files in bulk and remembers which ones you already have.
@@ -53,7 +53,7 @@ Open the **HiLight Tags** filter:
 - **Has HiLights** / **No HiLights**: clips with or without any tags.
 - **At least**: clips with at least this many tags, for example `3`.
 
-Then click **List HiLights** to see where each clip's tags are, or click **HiLight Editor** to watch the clips and add or remove tags.
+Click **List HiLights** to see tag times for the first 300 matching clips. The **HiLight Editor** lists the first 500 matches so you can watch clips and add or remove tags. Narrow the filters to reach the other clips.
 
 ## Settings
 

@@ -1011,6 +1011,7 @@
 
   class Core {
       constructor() {
+          this.busy = false; // held until cleanup, even after Stop
           this.running = false;
           this.api = new Api();
           this.library = null;      // array of normalized items
@@ -1057,8 +1058,8 @@
           return items;
       }
       async loadLibrary() {
-          if (this.running) { log('Another task is already running', 'error'); return false; }
-          this.running = true; this.notify();
+          if (this.busy) { log('Another task is already running', 'error'); return false; }
+          this.busy = this.running = true; this.notify();
           try {
               const items = await this.fetchLibrary();
               if (!items) { log('Stopped', 'warn'); return false; }
@@ -1069,7 +1070,7 @@
               log(`Could not load the library: ${errorMessage(error)}`, 'error');
               return false;
           }
-          finally { this.running = false; this.notify(); }
+          finally { this.busy = this.running = false; this.notify(); }
       }
       matching(filter) {
           return applyFilters(this.library ?? [], filter, this.dupIds);
@@ -1079,7 +1080,7 @@
           const { dryRun = false, confirm = null, album = null } = options;
           const action = ACTIONS[actionId];
           if (!action) { log(`Unknown action: ${actionId}`, 'error'); return; }
-          if (this.running) { log('Another task is already running', 'error'); return; }
+          if (this.busy) { log('Another task is already running', 'error'); return; }
           const error = validateFilter(filter);
           if (error) { log(error, 'error'); return; }
           if (action.needsAlbum && !album?.id) {
@@ -1088,7 +1089,7 @@
           }
           this.targetAlbum = album;
           this.settings = normalizeSettings(settings);
-          this.running = true; this.notify();
+          this.busy = this.running = true; this.notify();
           const started = Date.now();
           try {
               if (!this.library) {
@@ -1118,7 +1119,7 @@
               log(errorMessage(error), 'error');
           }
           finally {
-              this.running = false;
+              this.busy = this.running = false;
               this.aborters.clear();
               this.notify();
           }
@@ -1216,7 +1217,8 @@
                   if (!this.running) return;
                   log(`${label}: downloading`);
                   await gmDownload(url, names.get(item.id), this);
-                  if (!this.running) return;
+                  // An onload before Stop still counts. The browser fallback can't confirm completion.
+                  if (!this.running && typeof GM_download !== 'function') return;
                   ok++;
                   ledger[item.id] = item.size ?? 0;
                   if (ok % 10 === 0) setStored('downloaded', ledger); // not every file: the ledger can be large
@@ -1232,8 +1234,8 @@
           log(`Downloads done: ${ok} ok, ${failed} failed, ${noSource} without source`, failed ? 'warn' : 'success');
       }
       async refreshAlbums() {
-          if (this.running) { log('Another task is already running', 'error'); return null; }
-          this.running = true; this.notify();
+          if (this.busy) { log('Another task is already running', 'error'); return null; }
+          this.busy = this.running = true; this.notify();
           try {
               log('Loading albums');
               const albums = await this.api.listAlbums();
@@ -1245,7 +1247,7 @@
               log(`Could not load albums: ${errorMessage(error)}`, 'error');
               return null;
           }
-          finally { this.running = false; this.notify(); }
+          finally { this.busy = this.running = false; this.notify(); }
       }
       /**
        * Same three steps GoPro's page uses: check -> create one item per new clip -> save the album's item list.
@@ -1322,8 +1324,8 @@
        * Every step is checked; the first surprise stops everything. Saves what worked.
        */
       async testHilightEditing(item, atSeconds) {
-          if (this.running) { log('Another task is already running', 'error'); return null; }
-          this.running = true; this.notify();
+          if (this.busy) { log('Another task is already running', 'error'); return null; }
+          this.busy = this.running = true; this.notify();
           const result = { add: false, remove: false, clip: item.filename ?? item.id, testedAt: new Date().toISOString(), detail: '' };
           const done = (detail, cls = 'warn') => { result.detail = detail; log(detail, cls); setStored('hilightApi', result); return result; };
           try {
@@ -1360,7 +1362,7 @@
           catch (error) {
               return done(`Test interrupted: ${errorMessage(error)}`, 'error');
           }
-          finally { this.running = false; this.notify(); }
+          finally { this.busy = this.running = false; this.notify(); }
       }
       /** Removes a tag and returns the clip's tags afterwards. The tags decide, not the reply: a removal whose reply was lost is retried and then answers 404. */
       async deleteTag(mediaId, momentId) {
@@ -1488,7 +1490,7 @@
       }
       const loadBtn = document.getElementById('loadLibrary');
       if (loadBtn) loadBtn.textContent = core.library ? 'Refresh library' : 'Load library';
-      for (const b of document.querySelectorAll('.action-bar button, .action-bar input, .action-bar select, #loadLibrary')) b.disabled = core.running;
+      for (const b of document.querySelectorAll('.action-bar button, .action-bar input, .action-bar select, #loadLibrary')) b.disabled = core.busy;
       try { hlRefreshControls(); } catch { /* editor not built yet */ }
       const stop = document.getElementById('stopProcess');
       if (stop) stop.style.display = core.running ? 'block' : 'none';
@@ -1559,7 +1561,7 @@
   }
 
   async function runAction(actionId) {
-      if (core.running) return;
+      if (core.busy) return;
       const form = document.querySelector('.filters-form');
       if (form && !form.checkValidity()) { form.reportValidity(); return; }
       const filter = readFilter();
@@ -1593,7 +1595,7 @@
   }
 
   // ─── HiLight editor ───
-  const hl = { item: null, moments: [], busy: false, loadSeq: 0 };
+  const hl = { item: null, moments: [], busy: false, ready: false, loadSeq: 0 };
   function hlEls() {
       const q = (id) => document.getElementById(id);
       return { box: q('hlEditor'), clip: q('hlClip'), count: q('hlCount'), video: q('hlVideo'), tags: q('hlTags'), add: q('hlAdd'), test: q('hlTest'), status: q('hlStatus') };
@@ -1611,11 +1613,12 @@
       return [`Last test (${api.clip}): ${api.detail}`, 'bad'];
   }
   function hlRefreshControls() {
-      const { add, test, tags } = hlEls();
+      const { add, test, tags, clip } = hlEls();
       const api = getStored('hilightApi');
-      if (add) add.disabled = hl.busy || core.running || !hl.item || !(api?.add && api?.remove);
-      if (test) test.disabled = hl.busy || core.running || !hl.item;
-      for (const b of tags?.querySelectorAll('button.hl-del') ?? []) b.disabled = hl.busy || core.running || !api?.remove;
+      if (clip) clip.disabled = hl.busy;
+      if (add) add.disabled = hl.busy || core.busy || !hl.ready || !(api?.add && api?.remove);
+      if (test) test.disabled = hl.busy || core.busy || !hl.ready;
+      for (const b of tags?.querySelectorAll('button.hl-del') ?? []) b.disabled = hl.busy || core.busy || !api?.remove;
   }
   function hlRenderTags() {
       const { tags, video, clip: sel, count } = hlEls();
@@ -1644,20 +1647,41 @@
       hlRefreshControls();
   }
   async function hlSelect(id) {
-      const { video, count } = hlEls();
+      const { video, count, clip } = hlEls();
+      if (hl.busy) { clip.value = hl.item.id; return; }
+      const seq = ++hl.loadSeq;
+      hl.ready = false;
+      video.onloadedmetadata = video.onerror = null;
+      video.removeAttribute('src');
+      video.load();
       hl.item = (core.library ?? []).find((i) => i.id === id) ?? null;
       hl.moments = [];
+      count.textContent = hl.item ? 'loading…' : '';
+      hlStatus(...hlApiStatusText());
       hlRenderTags();
       if (!hl.item) return;
-      const seq = ++hl.loadSeq;
-      count.textContent = 'loading…';
       try {
           const [moments, url] = await Promise.all([core.api.getMoments(hl.item.id), core.api.getPreviewUrl(hl.item.id).catch(() => null)]);
           if (seq !== hl.loadSeq) return;
           hl.moments = moments;
           hl.item.moments = moments.length;
           count.textContent = `${moments.length} HiLight(s) · ${formatDurationMs(hl.item.durationMs ?? NaN) || '?'}`;
-          if (url) video.src = url; else { video.removeAttribute('src'); hlStatus('No preview available for this clip.', 'bad'); }
+          if (url) {
+              // A queued event can reach the same video element after a source change.
+              video.onloadedmetadata = () => {
+                  if (seq !== hl.loadSeq || !video.readyState || video.error) return;
+                  hl.ready = true;
+                  hlRefreshControls();
+              };
+              video.onerror = () => {
+                  if (seq !== hl.loadSeq || !video.error) return;
+                  hl.ready = false;
+                  hlStatus('Could not load this preview.', 'bad');
+                  hlRefreshControls();
+              };
+              video.src = url;
+          }
+          else hlStatus('No preview available for this clip.', 'bad');
           hlRenderTags();
       }
       catch (error) {
@@ -1665,6 +1689,7 @@
       }
   }
   function openHilightEditor() {
+      if (hl.busy) return;
       const { box, clip: sel } = hlEls();
       if (!core.library) { log('Load the library first', 'error'); return; }
       const err = validateFilter(readFilter());
@@ -1680,7 +1705,6 @@
       }
       if (!items.length) { log('No clips match the current filter', 'warn'); return; }
       box.hidden = false;
-      hlStatus(...hlApiStatusText());
       void hlSelect(items[0].id);
   }
   function closeHilightEditor() {
@@ -1704,7 +1728,7 @@
       return true;
   }
   async function hlAdd() {
-      if (hlDryRun()) return;
+      if (hlDryRun() || !hl.ready || core.running) return;
       const { video } = hlEls();
       const sec = Number(video.currentTime) || 0;
       await hlRun(async () => {
@@ -1731,7 +1755,7 @@
       });
   }
   async function hlTest() {
-      if (hlDryRun()) return;
+      if (hlDryRun() || !hl.ready || core.running) return;
       const { video } = hlEls();
       if (!hl.item) return;
       const sec = Number(video.currentTime) || 0;
@@ -1867,7 +1891,7 @@
       form.querySelector('button[name="resetHistory"]').addEventListener('click', () => { setStored('downloaded', {}); log('Download history cleared'); });
 
       window.addEventListener('beforeunload', (e) => {
-          if (core.running) { e.preventDefault(); e.returnValue = ''; }
+          if (core.busy) { e.preventDefault(); e.returnValue = ''; }
       });
   }
 
@@ -1886,7 +1910,7 @@
 
   try {
       // Under Node (node test.js) hand these to the test instead of building the UI; the hl* functions need a fake page
-      if (typeof window === 'undefined') { module.exports = { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core, core, hlSelect, hlAdd, hlRemove, hlTest, hlRefreshControls }; return; }
+      if (typeof window === 'undefined') { module.exports = { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core, core, hlSelect, hlAdd, hlRemove, hlTest, hlRefreshControls, openHilightEditor, updateUI }; return; }
       init();
   }
   catch (error) {

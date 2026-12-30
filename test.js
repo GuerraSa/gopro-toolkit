@@ -1,6 +1,6 @@
 // Run with: node test.js
 const assert = require('assert');
-const { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core, core, hlSelect, hlAdd, hlRemove, hlTest, hlRefreshControls } = require('./gopro-toolkit.user.js');
+const { applyFilters, computeDuplicateIds, validateFilter, normalizeItem, toSeconds, fromSeconds, Core, core, hlSelect, hlAdd, hlRemove, hlTest, hlRefreshControls, openHilightEditor, updateUI } = require('./gopro-toolkit.user.js');
 
 const clip = (id, extra) => normalizeItem({ id, filename: 'GX010001.MP4', file_size: '1000', captured_at: '2024-06-01T10:00:00Z', type: 'Video', moments_count: '0', ...extra });
 
@@ -161,7 +161,13 @@ process.exitCode = 1; // until the async tests below finish
   await albumTests();
 
   const item = clip('hl');
-  const els = { dryRun: { checked: true }, hlVideo: { currentTime: 1 }, hlCount: {}, hlStatus: {}, hlAdd: {}, hlTest: {} };
+  const video = {
+    loads: 0,
+    removeAttribute(key) { delete this[key]; },
+    load() { this.loads++; this.currentTime = this.readyState = 0; this.error = null; },
+    loaded() { this.readyState = 1; this.onloadedmetadata?.(); },
+  };
+  const els = { dryRun: { checked: true }, hlVideo: video, hlClip: { value: 'hl' }, hlCount: {}, hlStatus: {}, hlAdd: {}, hlTest: {} };
   let saved = '{}', requests = 0, confirms = 0, tags = [];
   const save = (hilightApi) => { saved = JSON.stringify({ hilightApi }); };
   global.document = { getElementById: (id) => els[id] ?? null, querySelector: () => null, querySelectorAll: () => [] };
@@ -180,6 +186,8 @@ process.exitCode = 1; // until the async tests below finish
   save({ add: true, remove: true, clip: 'x', detail: 'saved earlier' });
   await hlSelect('hl');
   assert.strictEqual(els.hlVideo.src, 'https://example.com/clip.mp4');
+  video.loaded();
+  video.currentTime = 1;
   for (const [name, edit] of Object.entries({ add: hlAdd, remove: () => hlRemove({ id: 'm1000', time: 1000 }), test: hlTest })) {
     requests = confirms = 0;
     els.hlStatus.textContent = '';
@@ -239,6 +247,142 @@ process.exitCode = 1; // until the async tests below finish
   save({ add: true, remove: true });
   hlRefreshControls();
   assert.strictEqual(els.hlAdd.disabled, false);
+
+  const other = clip('other');
+  core.library = [other, item];
+  const element = () => ({
+    children: [], replaceChildren() { this.children = []; },
+    appendChild(child) { this.children.push(child); },
+    append(...children) { this.children.push(...children); },
+    addEventListener() {}, querySelectorAll: () => [],
+  });
+  document.createElement = element;
+  els.hlTags = element();
+  await hlSelect('hl');
+  video.loaded();
+  video.currentTime = 1;
+  for (const edit of [hlAdd, () => hlRemove(tags[0]), hlTest]) {
+    const method = edit === hlAdd || edit === hlTest ? 'addMoment' : 'deleteMoment';
+    const write = core.api[method];
+    let release, started;
+    const pending = new Promise((resolve) => { release = resolve; });
+    const writing = new Promise((resolve) => { started = resolve; });
+    core.api[method] = async (id, arg) => {
+      started(id);
+      await pending;
+      if (edit === hlTest) throw new Error('write failed');
+      return write(id, arg);
+    };
+    const done = edit();
+    assert.strictEqual(await writing, 'hl');
+    assert.strictEqual(els.hlClip.disabled, true);
+    els.hlClip.value = 'other';
+    await hlSelect('other');
+    openHilightEditor();
+    assert.strictEqual(els.hlClip.value, 'hl');
+    release();
+    await done;
+    core.api[method] = write;
+    assert.strictEqual(els.hlClip.disabled, false);
+    assert.strictEqual(item.moments, tags.length);
+    assert.strictEqual(els.hlTags.children[0].children.length, tags.length ? 2 : 0);
+  }
+
+  save({ add: true, remove: true });
+  const blocked = async () => {
+    assert.ok(els.hlAdd.disabled && els.hlTest.disabled);
+    const before = [requests, confirms];
+    await hlAdd();
+    await hlTest();
+    assert.deepStrictEqual([requests, confirms], before);
+  };
+  const oldLoaded = video.onloadedmetadata;
+  const loads = video.loads;
+  let finish;
+  core.api.getMoments = () => new Promise((resolve) => { finish = resolve; });
+  const stale = hlSelect('other');
+  assert.strictEqual(video.src, undefined);
+  assert.strictEqual(video.loads, loads + 1);
+  oldLoaded();
+  await blocked();
+  core.api.getMoments = async () => { throw new Error('tags unavailable'); };
+  await hlSelect('hl');
+  finish([{ id: 'old', time: 1000 }]);
+  await stale;
+  assert.strictEqual(video.src, undefined);
+  await blocked();
+  core.api.getMoments = getMoments;
+  const preview = core.api.getPreviewUrl;
+  core.api.getPreviewUrl = async () => null;
+  await hlSelect('hl');
+  await blocked();
+  core.api.getPreviewUrl = preview;
+  await hlSelect('hl');
+  await blocked();
+  video.loaded();
+  video.error = {};
+  video.onerror();
+  video.loaded();
+  await blocked();
+  await hlSelect('hl');
+  video.loaded();
+  assert.ok(!els.hlAdd.disabled && !els.hlTest.disabled);
+  // Hold the first save open with one more batch waiting.
+  els.loadLibrary = {};
+  els.stopProcess = { style: {} };
+  document.querySelectorAll = selector => selector.includes('#loadLibrary') ? [els.loadLibrary] : [];
+  core.onStateChange = updateUI;
+  const album = { id: 'album', label: 'Test', itemIds: [] };
+  let created = 0, refreshes = 0, finishSave;
+  core.setLibrary(Array.from({ length: 26 }, (_, i) => clip(String(i))));
+  core.api = {
+    getAlbum: async () => album,
+    checkAlbum: async () => ({ found: [] }),
+    createClipItem: async () => String(++created),
+    saveAlbumItems: (_, itemIds) => new Promise(resolve => {
+      finishSave = () => resolve({ ...album, itemIds });
+    }),
+    listAlbums: async () => { refreshes++; return []; },
+  };
+  const adding = core.run('addToAlbum', {}, {}, { album });
+  await new Promise(setImmediate);
+  assert.strictEqual(typeof finishSave, 'function');
+  core.stop();
+  updateUI();
+  assert.strictEqual(await core.refreshAlbums(), null);
+  assert.strictEqual(refreshes, 0);
+  assert.strictEqual(els.stopProcess.style.display, 'none');
+  assert.strictEqual(els.loadLibrary.disabled, true);
+  assert.strictEqual(els.hlAdd.disabled, true);
+  finishSave();
+  await adding;
+  assert.strictEqual(created, 25);
+  assert.strictEqual(els.loadLibrary.disabled, false);
+  assert.strictEqual(els.hlAdd.disabled, false);
+  assert.deepStrictEqual(await core.refreshAlbums(), []);
+  core.api.listAlbums = async () => { throw new Error('offline'); };
+  assert.strictEqual(await core.refreshAlbums(), null);
+  assert.strictEqual(core.busy, false);
+
+  saved = JSON.stringify({ downloaded: { old: 1000 } });
+  core.setLibrary(['old', 'done', 'pending', 'queued'].map(id => clip(id)));
+  const downloads = [], aborted = [], sources = [];
+  core.api.getDownloadInfo = async id => {
+    sources.push(id);
+    return { _embedded: { variations: [{ label: 'source', url: 'https://example.com/' + id }] } };
+  };
+  global.GM_download = options => {
+    downloads.push(options);
+    return { abort: () => aborted.push(options.url) };
+  };
+  const downloading = core.run('download', {}, { downloadConcurrency: 2, downloadDelayMs: 0 });
+  await new Promise(setImmediate);
+  downloads[0].onload();
+  core.stop();
+  await downloading;
+  assert.deepStrictEqual(sources, ['done', 'pending']);
+  assert.deepStrictEqual(aborted, ['https://example.com/pending']);
+  assert.deepStrictEqual(JSON.parse(saved).downloaded, { old: 1000, done: 1000 });
 
   process.exitCode = 0;
   console.log('all tests passed');
